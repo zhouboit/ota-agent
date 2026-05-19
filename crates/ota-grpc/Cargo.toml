@@ -1,0 +1,17 @@
+[package]
+name = "ota-grpc"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tonic = "0.13"
+prost = "0.13"
+tokio = { workspace = true, features = ["sync", "time", "net"] }
+tokio-stream = "0.1"
+tracing = { workspace = true }
+thiserror = { workspace = true }
+futures-util = "0.3"
+ota-monitor = { path = "../ota-monitor" }
+
+[build-dependencies]
+tonic-build = "0.13"

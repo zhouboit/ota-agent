@@ -1,0 +1,10 @@
+[package]
+name = "ota-monitor"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sysinfo = "0.35"
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }

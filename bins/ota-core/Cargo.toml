@@ -1,0 +1,20 @@
+[package]
+name = "ota-core"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "ota-core"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+ota-state = { path = "../../crates/ota-state" }
+ota-monitor = { path = "../../crates/ota-monitor" }
+ota-http = { path = "../../crates/ota-http" }
+ota-grpc = { path = "../../crates/ota-grpc" }
+ota-engine = { path = "../../crates/ota-engine" }
+ota-ipc = { path = "../../crates/ota-ipc" }

@@ -1,0 +1,57 @@
+syntax = "proto3";
+package ota.v1;
+
+message DeviceInfo {
+  string device_id = 1;
+  string os_type = 2;
+  string current_version = 3;
+}
+
+message UpgradeCommand {
+  string task_id = 1;
+  string target_version = 2;
+  string download_url = 3;
+  string sha256 = 4;
+  string install_args = 5;
+  bool is_self_upgrade = 6;
+}
+
+message UpgradeProgress {
+  string task_id = 1;
+  enum State {
+    DOWNLOADING = 0;
+    DOWNLOAD_FAILED = 1;
+    VERIFYING = 2;
+    INSTALLING = 3;
+    INSTALL_FAILED = 4;
+    SUCCESS = 5;
+    ROLLED_BACK = 6;
+  }
+  State state = 2;
+  int32 progress_percent = 3;
+  string error_message = 4;
+}
+
+message SystemMetrics {
+  double cpu_usage_percent = 1;
+  double memory_usage_percent = 2;
+  double disk_usage_percent = 3;
+}
+
+service DeviceStreamService {
+  rpc ConnectDevice(stream DeviceUpstream) returns (stream DeviceDownstream);
+}
+
+message DeviceUpstream {
+  oneof payload {
+    DeviceInfo info = 1;
+    UpgradeProgress progress = 2;
+    SystemMetrics metrics = 3;
+  }
+}
+
+message DeviceDownstream {
+  oneof payload {
+    UpgradeCommand upgrade_cmd = 1;
+  }
+}

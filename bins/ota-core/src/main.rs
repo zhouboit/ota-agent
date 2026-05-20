@@ -1,5 +1,3 @@
-mod watchdog;
-
 use clap::Parser;
 use ota_engine::OtaEngine;
 use ota_grpc::proto::UpgradeCommand;
@@ -56,9 +54,8 @@ async fn main() {
         .map(|p| p.into())
         .unwrap_or_else(ota_state::default_state_path);
 
-    // Boot recovery check
     let engine = OtaEngine::with_defaults();
-    boot_recovery(&state_path, &engine).await;
+    boot_recovery(&state_path).await;
 
     // Start monitoring
     let (_metrics_tx, metrics_rx) = ota_monitor::spawn_monitor();
@@ -73,9 +70,6 @@ async fn main() {
             tracing::error!(error = %e, "IPC server failed");
         }
     });
-
-    // Start UI watchdog (Core watches UI)
-    let mut ui_watchdog = watchdog::UiWatchdog::new();
 
     // gRPC channel for receiving upgrade commands
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<UpgradeCommand>(16);
@@ -92,11 +86,6 @@ async fn main() {
         grpc_client.run(cmd_tx, metrics_rx, progress_rx).await;
     });
 
-    // Start watching UI
-    tokio::spawn(async move {
-        ui_watchdog.run().await;
-    });
-
     // Main loop: process upgrade commands and IPC events
     loop {
         tokio::select! {
@@ -109,14 +98,26 @@ async fn main() {
                 );
 
                 if cmd.is_self_upgrade {
-                    match engine.run_self_update(&cmd.task_id, &cmd.download_url, &cmd.sha256).await {
+                    // Download to staging dir and write .flag — ota-service will handle replacement
+                    match engine.download_to_staging(
+                        &cmd.task_id,
+                        &cmd.download_url,
+                        &cmd.sha256,
+                        "core",
+                        "ota-core",
+                    ).await {
                         Ok(()) => {
-                            // Core will exit after spawning updater
-                            tracing::info!("self-update initiated, Core will exit");
-                            break;
+                            let progress = ota_grpc::proto::UpgradeProgress {
+                                task_id: cmd.task_id.clone(),
+                                state: ota_grpc::proto::upgrade_progress::State::Success as i32,
+                                progress_percent: 100,
+                                error_message: String::new(),
+                            };
+                            let _ = progress_tx.send(progress).await;
+                            tracing::info!("self-update staged, ota-service will restart Core");
                         }
                         Err(e) => {
-                            tracing::error!(error = %e, "self-update failed");
+                            tracing::error!(error = %e, "self-update staging failed");
                             let progress = ota_grpc::proto::UpgradeProgress {
                                 task_id: cmd.task_id.clone(),
                                 state: ota_grpc::proto::upgrade_progress::State::InstallFailed as i32,
@@ -127,15 +128,14 @@ async fn main() {
                         }
                     }
                 } else {
+                    // App update: download, stage, and write .flag
                     let task_id = cmd.task_id.clone();
-                    match engine.run_app_update(
+                    match engine.download_to_staging(
                         &cmd.task_id,
                         &cmd.download_url,
                         &cmd.sha256,
-                        &cmd.install_args,
-                        |p| {
-                            tracing::debug!(task_id = %task_id, progress = p, "download progress");
-                        },
+                        "ui",
+                        "ota-ui",
                     ).await {
                         Ok(()) => {
                             let progress = ota_grpc::proto::UpgradeProgress {
@@ -147,7 +147,7 @@ async fn main() {
                             let _ = progress_tx.send(progress).await;
                         }
                         Err(e) => {
-                            tracing::error!(error = %e, "app update failed");
+                            tracing::error!(error = %e, "app update staging failed");
                             let progress = ota_grpc::proto::UpgradeProgress {
                                 task_id: task_id.clone(),
                                 state: ota_grpc::proto::upgrade_progress::State::InstallFailed as i32,
@@ -174,30 +174,13 @@ async fn main() {
     tracing::info!("ota-core shutdown complete");
 }
 
-async fn boot_recovery(state_path: &std::path::Path, _engine: &OtaEngine) {
+async fn boot_recovery(state_path: &std::path::Path) {
     match ota_state::load_state(state_path) {
-        Ok(OtaState::Idle) => {
-            tracing::info!("boot: state is Idle, normal startup");
+        Ok(OtaState::Idle) | Ok(OtaState::UpdateStaged { .. }) => {
+            tracing::info!("boot: normal startup");
         }
-        Ok(OtaState::SelfUpgradingExecuting { ref task_id }) => {
-            tracing::warn!(task_id, "boot: previous self-update was interrupted, performing rollback");
-            // TODO: check if new binary is valid; if not, rollback
-            ota_state::reset_state(state_path).ok();
-        }
-        Ok(OtaState::Downloading { ref task_id, .. }) | Ok(OtaState::Installing { ref task_id, .. }) => {
-            tracing::warn!(task_id, "boot: previous update was interrupted, resetting state");
-            ota_state::reset_state(state_path).ok();
-        }
-        Ok(OtaState::SelfUpgradingStaging { ref task_id }) => {
-            tracing::warn!(task_id, "boot: self-update staging was interrupted, resetting state");
-            ota_state::reset_state(state_path).ok();
-        }
-        Ok(OtaState::Verifying { ref task_id }) => {
-            tracing::warn!(task_id, "boot: verification was interrupted, resetting state");
-            ota_state::reset_state(state_path).ok();
-        }
-        Ok(OtaState::Rollback { ref task_id, .. }) => {
-            tracing::warn!(task_id, "boot: previous rollback state, resetting");
+        Ok(state) => {
+            tracing::warn!(?state, "boot: unexpected state, resetting to Idle");
             ota_state::reset_state(state_path).ok();
         }
         Err(e) => {

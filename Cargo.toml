@@ -8,9 +8,10 @@ members = [
     "crates/ota-grpc",
     "crates/ota-engine",
     "crates/ota-types",
-    "crates/ota-updater",
+    "crates/ota-service-lib",
     "bins/ota-core",
     "bins/ota-ui",
+    "bins/ota-service",
 ]
 
 [workspace.dependencies]

@@ -1,0 +1,15 @@
+[package]
+name = "ota-service"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "ota-service"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+ota-service-lib = { path = "../../crates/ota-service-lib" }

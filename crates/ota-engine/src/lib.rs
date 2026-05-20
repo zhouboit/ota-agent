@@ -129,6 +129,19 @@ impl OtaEngine {
         download_url: &str,
         expected_sha256: &str,
     ) -> Result<(), EngineError> {
+        self.download_to_staging(task_id, download_url, expected_sha256, "core", "ota-core").await
+    }
+
+    /// Download a package, verify SHA256, extract to staging, and write a .flag file.
+    /// The ota-service launcher watches for .flag files and performs atomic replacement.
+    pub async fn download_to_staging(
+        &self,
+        task_id: &str,
+        download_url: &str,
+        expected_sha256: &str,
+        target: &str,       // "core" or "ui"
+        binary_name: &str,   // "ota-core" or "ota-ui"
+    ) -> Result<(), EngineError> {
         // Download
         ota_state::save_state(
             &OtaState::Downloading {
@@ -138,7 +151,7 @@ impl OtaEngine {
             &self.state_path,
         )?;
 
-        let archive_path = self.staging_dir.join(format!("self-{}.tar.gz", task_id));
+        let archive_path = self.staging_dir.join("updates").join(format!("{}.tar.gz", task_id));
         download::download_file(download_url, &archive_path, |_| {}).await?;
 
         // Verify
@@ -151,29 +164,32 @@ impl OtaEngine {
 
         verify::verify_sha256(&archive_path, expected_sha256)?;
 
-        // Stage
+        // Extract to staging/<target>/
+        self_update::stage_update_to(&archive_path, &self.staging_dir, target)
+            .await
+            .map_err(|e| EngineError::SelfUpdate(e))?;
+
+        // Write .flag file to signal ota-service that update is ready
+        let flag_path = self.staging_dir.join(target).join(format!("{}.flag", binary_name));
+        tokio::fs::write(&flag_path, "").await?;
+
         ota_state::save_state(
-            &OtaState::SelfUpgradingStaging {
+            &OtaState::UpdateStaged {
                 task_id: task_id.to_string(),
+                target: target.to_string(),
             },
             &self.state_path,
         )?;
 
-        self_update::stage_update(&archive_path, &self.staging_dir).await?;
+        tracing::info!(
+            task_id,
+            target,
+            flag = %flag_path.display(),
+            "update staged and flag written, waiting for ota-service to install"
+        );
 
-        // Execute (spawn updater)
-        ota_state::save_state(
-            &OtaState::SelfUpgradingExecuting {
-                task_id: task_id.to_string(),
-            },
-            &self.state_path,
-        )?;
-
-        self_update::spawn_updater(
-            std::process::id() as i32,
-            &self.staging_dir,
-            &self.install_dir,
-        )?;
+        // Clean up archive
+        let _ = tokio::fs::remove_file(&archive_path).await;
 
         Ok(())
     }

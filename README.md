@@ -4,34 +4,59 @@ Cross-platform OTA (Over-The-Air) upgrade and monitoring system for Windows and 
 
 ## Architecture
 
-Cloud-managed C/S architecture with two mutually-watchdogged processes:
+Cloud-managed C/S architecture with a parent service managing two child processes:
 
-- **Agent Core** — headless daemon handling gRPC communication, system monitoring, OTA engine, and `/metrics` endpoint
-- **Agent UI** — desktop process (tao + wry) displaying status and watching Core health
+```
+ota-service (systemd / Windows Service, auto-start on boot)
+├── Thread 1: Core manager   — spawn, health-check, restart (with circuit breaker)
+├── Thread 2: UI manager     — spawn, health-check, restart (with circuit breaker)
+└── Thread 3: Update watcher — polls staging dir, atomic replace, coordinated restart
+    ├── ota-core — headless daemon: gRPC, monitoring, OTA download, /metrics endpoint
+    └── ota-ui   — desktop process: IPC status display (tao + wry)
+```
 
-Communication between Core and UI uses Unix Domain Socket (Linux) / Named Pipe (Windows) with a Ping/Pong heartbeat protocol.
+**ota-service** has no network stack. Core downloads update packages from the cloud and writes them to a staging directory with `.flag` files. The launcher's Thread 3 watches for `.flag` files and performs atomic binary replacement + restart.
 
 ## Crates
 
 | Crate | Description |
 |---|---|
+| `ota-service-lib` | Process manager (spawn/watchdog/circuit breaker) + update watcher (dir polling, flag-file protocol, atomic replace) |
 | `ota-state` | State machine with atomic disk persistence (`/var/lib/ota-agent/state.json`) |
 | `ota-monitor` | CPU/MEM/DISK metrics via `sysinfo`, pushed through `tokio::sync::watch` |
 | `ota-http` | Hyper server on `:9527` exposing `/health` and `/metrics` (Prometheus format) |
 | `ota-ipc` | Length-prefixed IPC frame protocol (Ping/Pong/BusinessData) over Unix socket |
 | `ota-grpc` | Tonic gRPC client with exponential backoff reconnection |
-| `ota-engine` | OTA download, SHA256 verify, atomic install, self-update orchestration |
-| `ota-updater` | Standalone updater binary — breaks mutual watchdog cycle during self-update |
+| `ota-engine` | OTA download, SHA256 verify, stage to staging dir with .flag file |
 | `ota-types` | Shared protobuf-generated types |
-| `ota-core` | Core daemon binary — wires all crates together |
-| `ota-ui` | UI binary — IPC client + Core watchdog |
+| `ota-service` | Launcher binary — 3-thread process manager, auto-start on boot |
+| `ota-core` | Core daemon binary — gRPC, monitoring, OTA download, HTTP server |
+| `ota-ui` | UI binary — IPC client, status display |
+
+## Update Flow
+
+1. Cloud sends upgrade command via gRPC to Core
+2. Core downloads `.tar.gz`, verifies SHA256, extracts to `/var/lib/ota-agent/staging/<target>/`
+3. Core writes a `.flag` file (e.g. `staging/core/ota-core.flag`)
+4. **ota-service** Thread 3 detects `.flag`, stops the child process, performs atomic replacement (`mv old → .old`, `mv staging → install`), and restarts
+5. On failure: rollback by renaming `.old` back
+
+## Boot Auto-Start
+
+Linux (systemd):
+```sh
+cp deploy/ota-agent.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable ota-agent
+systemctl start ota-agent
+```
 
 ## Anti-Brick Design
 
 - Never overwrite OS files; only update application binaries
 - Atomic file replacement: rename current to `.old`, then move new into place
 - Every OTA state persisted atomically to disk (tmp + fsync + rename)
-- Self-update uses a separate Updater process to break the mutual watchdog cycle
+- Parent service (ota-service) has full control over child lifecycle — no mutual watchdog deadlock
 - Boot recovery: Core reads persisted state on startup and decides continue/rollback
 
 ## Build
@@ -51,10 +76,11 @@ cargo test --workspace
 ## Run
 
 ```sh
-# Core daemon
-cargo run -p ota-core -- --device-id my-device --cloud-endpoint localhost:50051
+# Service launcher (normal way — auto-starts Core and UI)
+cargo run -p ota-service
 
-# UI (Core spawns this automatically, or run manually)
+# Or run individually for development
+cargo run -p ota-core -- --device-id my-device --cloud-endpoint localhost:50051
 cargo run -p ota-ui
 ```
 

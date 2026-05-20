@@ -25,13 +25,13 @@ async fn main() {
 
     let (event_tx, mut event_rx) = mpsc::channel::<ipc_client::IpcEvent>(64);
 
-    // Connect to Core via IPC
+    // Connect to Core via IPC (display-only, no watchdog responsibility)
     let mut ipc = IpcClient::new(event_tx);
     tokio::spawn(async move {
         ipc.run().await;
     });
 
-    // Main UI loop
+    // Main UI loop — display events, no process management
     loop {
         tokio::select! {
             Some(event) = event_rx.recv() => {
@@ -41,20 +41,16 @@ async fn main() {
                         tracing::info!("connected to Core via IPC");
                     }
                     ipc_client::IpcEvent::Disconnected => {
-                        tracing::warn!("disconnected from Core");
-                        // Watchdog: try to restart Core
-                        restart_core().await;
+                        tracing::warn!("disconnected from Core, will reconnect automatically");
                     }
                     ipc_client::IpcEvent::HeartbeatTimeout => {
-                        tracing::error!("Core heartbeat timeout, restarting...");
-                        restart_core().await;
+                        tracing::warn!("Core heartbeat timeout, will reconnect");
                     }
                     ipc_client::IpcEvent::StatusUpdate(data) => {
                         tracing::info!(status = %data, "status update received");
                     }
                     ipc_client::IpcEvent::EnteringMaintenance => {
                         tracing::info!("entering maintenance mode (self-update in progress)");
-                        // Stop watchdog timer, show upgrade UI
                     }
                 }
             }
@@ -67,71 +63,4 @@ async fn main() {
     }
 
     tracing::info!("ota-ui shutdown complete");
-}
-
-async fn restart_core() {
-    #[cfg(target_os = "linux")]
-    {
-        tracing::info!("attempting to restart ota-core via systemctl");
-        match tokio::process::Command::new("systemctl")
-            .arg("restart")
-            .arg("ota-core")
-            .output()
-            .await
-        {
-            Ok(output) => {
-                if output.status.success() {
-                    tracing::info!("ota-core restarted successfully");
-                } else {
-                    tracing::error!(
-                        status = %output.status,
-                        stderr = %String::from_utf8_lossy(&output.stderr),
-                        "failed to restart ota-core"
-                    );
-                }
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "failed to execute systemctl restart");
-            }
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        tracing::info!("attempting to restart ota-core via net start");
-        match tokio::process::Command::new("net")
-            .arg("stop")
-            .arg("ota-core")
-            .output()
-            .await
-        {
-            Ok(_) => {
-                match tokio::process::Command::new("net")
-                    .arg("start")
-                    .arg("ota-core")
-                    .output()
-                    .await
-                {
-                    Ok(output) => {
-                        if output.status.success() {
-                            tracing::info!("ota-core restarted successfully");
-                        } else {
-                            tracing::error!("failed to restart ota-core: {}", String::from_utf8_lossy(&output.stderr));
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, "failed to execute net start");
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "failed to execute net stop");
-            }
-        }
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        tracing::warn!("restart_core not supported on this platform");
-    }
 }

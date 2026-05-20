@@ -1,0 +1,20 @@
+[Unit]
+Description=OTA Agent Service — manages Core and UI processes
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/ota-agent/ota-service
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+# Rescue: if Core fails to start 5 times in 10 min, systemd enters failed state.
+# Override with ExecStartPre to run rollback script if needed.
+StartLimitBurst=5
+StartLimitIntervalSec=600
+
+[Install]
+WantedBy=multi-user.target

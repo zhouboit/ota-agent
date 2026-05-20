@@ -13,6 +13,7 @@ pub enum OtaState {
     Installing { task_id: String },
     SelfUpgradingStaging { task_id: String },
     SelfUpgradingExecuting { task_id: String },
+    UpdateStaged { task_id: String, target: String },
     Rollback { task_id: String, reason: String },
 }
 

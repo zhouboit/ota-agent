@@ -14,7 +14,15 @@ pub enum SelfUpdateError {
 }
 
 pub async fn stage_update(archive_path: &Path, staging_dir: &Path) -> Result<(), SelfUpdateError> {
-    let stage_dir = staging_dir.join("self-update");
+    stage_update_to(archive_path, staging_dir, "self-update").await
+}
+
+pub async fn stage_update_to(
+    archive_path: &Path,
+    staging_dir: &Path,
+    target_subdir: &str,
+) -> Result<(), SelfUpdateError> {
+    let stage_dir = staging_dir.join(target_subdir);
     if stage_dir.exists() {
         tokio::fs::remove_dir_all(&stage_dir).await?;
     }
@@ -28,7 +36,7 @@ pub async fn stage_update(archive_path: &Path, staging_dir: &Path) -> Result<(),
         .unpack(&stage_dir)
         .map_err(|e| SelfUpdateError::Extraction(e.to_string()))?;
 
-    tracing::info!(dir = %stage_dir.display(), "self-update staged successfully");
+    tracing::info!(dir = %stage_dir.display(), "update staged successfully");
     Ok(())
 }
 
@@ -49,7 +57,7 @@ pub fn spawn_updater(
         .arg("--core-pid")
         .arg(core_pid.to_string())
         .arg("--ui-pid")
-        .arg("0") // Will be detected differently
+        .arg("0")
         .arg("--staging-dir")
         .arg(staging_dir)
         .arg("--install-dir")

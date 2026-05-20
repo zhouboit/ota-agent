@@ -1,3 +1,5 @@
+mod autostart;
+
 use clap::Parser;
 use ota_service_lib::{
     default_install_dir, default_staging_dir, process_manager::ControlCommand, update_watcher::UpdateWatcher,
@@ -8,6 +10,18 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(name = "ota-service", about = "OTA Agent service launcher — manages Core and UI processes")]
 struct Args {
+    /// Register ota-service for auto-start on boot (requires admin on Windows)
+    #[arg(long)]
+    install: bool,
+
+    /// Unregister ota-service from auto-start
+    #[arg(long)]
+    uninstall: bool,
+
+    /// Check if ota-service is registered for auto-start
+    #[arg(long)]
+    status: bool,
+
     #[arg(long, default_value_t = default_install_dir().to_string_lossy().into())]
     install_dir: String,
 
@@ -15,10 +29,69 @@ struct Args {
     staging_dir: String,
 }
 
+fn resolve_exe_path() -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        // Use the actual running exe path
+        std::env::current_exe().unwrap_or_else(|_| {
+            std::path::PathBuf::from(r"C:\Program Files\ota-agent\ota-service.exe")
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::current_exe().unwrap_or_else(|_| {
+            std::path::PathBuf::from("/opt/ota-agent/ota-service")
+        })
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
 
+    // Handle --install / --uninstall / --status (synchronous, exit after)
+    if args.install {
+        let exe_path = resolve_exe_path();
+        match autostart::register_autostart(&exe_path) {
+            Ok(()) => println!("Auto-start registered: {}", exe_path.display()),
+            Err(e) => {
+                eprintln!("Failed to register auto-start: {e}");
+                #[cfg(target_os = "windows")]
+                eprintln!("Note: administrator privileges are required on Windows.");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if args.uninstall {
+        match autostart::unregister_autostart() {
+            Ok(()) => println!("Auto-start unregistered."),
+            Err(e) => {
+                eprintln!("Failed to unregister auto-start: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if args.status {
+        match autostart::is_registered() {
+            Ok(true) => println!("ota-service is registered for auto-start."),
+            Ok(false) => println!("ota-service is NOT registered for auto-start."),
+            Err(e) => {
+                eprintln!("Failed to check auto-start status: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // Default: run the 3-thread service manager
+    run_service(args).await;
+}
+
+async fn run_service(args: Args) {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("ota_service=info".parse().unwrap()))
         .init();
@@ -90,8 +163,6 @@ async fn main() {
         tracing::info!("received Ctrl+C, shutting down");
     }
 
-    // The control channels are dropped when this function returns,
-    // which causes the process manager loops to exit cleanly.
     tracing::info!("waiting for threads to finish...");
     let _ = core_handle.await;
     let _ = ui_handle.await;

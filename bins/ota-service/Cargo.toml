@@ -12,4 +12,8 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 clap = { version = "4", features = ["derive"] }
+thiserror = { workspace = true }
 ota-service-lib = { path = "../../crates/ota-service-lib" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.55"
